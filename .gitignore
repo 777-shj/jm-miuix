@@ -1,0 +1,162 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.buildlog/
+.history
+.svn/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# The .vscode folder contains launch configuration and tasks you configure in
+# VS Code which you may wish to be included in version control, so this line
+# is commented out by default.
+#.vscode/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+/build/
+
+# Local verification outputs; test fixtures are generated at runtime.
+/images/
+/screenshots/
+/acceptance/
+/verification/
+/test-output/
+/coverage/
+/test/**/failures/
+/docs/*-plan.md
+
+# Web related
+lib/generated_plugin_registrant.dart
+
+# Symbolication related
+app.*.symbols
+
+# Obfuscation related
+app.*.map.json
+
+# Android Studio will place build artifacts here
+/android/app/debug
+/android/app/profile
+/android/app/release
+
+*.iml
+.idea/
+
+/android/**/*.so
+/macos/rust.h
+/macos/librust.a
+/ios/rust.h
+/ios/librust.a
+
+# Local toolchains/caches
+/_android-sdk/
+/_cache/
+/_flutter/
+/toolchains/
+
+# Private signing, service credentials and local application state.
+secrets/
+credentials/
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+id_rsa
+id_ed25519
+credentials.json
+credentials.yaml
+service-account*.json
+client_secret*.json
+cookies.json
+cookies.txt
+tokens.json
+token.json
+frb_store.json
+frb_store_parts/
+
+# Temporary Rust/JNI verification outputs and legacy native backups
+/rust-android-target-*/
+/rust-android-jni-*/
+/jni-review-backup/
+
+# Local checkouts, retired worktrees, and release staging
+/rust-backend/
+/worktrees/
+/_desktop_build_*/
+/dist/
+/INVOKE_REFACTOR_PLAN_ZH.md
+/invoke_checks.txt
+
+cmake-build-*/
+windows/rust.lib
+windows/rust1.h
+/data/
+
+# The app pubspec.lock is tracked for reproducible releases.
+Cargo.lock
+target/
+
+linux/librust.a
+linux/rust.h
+linux/rust1.h
+linux/build/
+
+tests_data/
+
+*.tgz
+*.so
+# Android Rust JNI entrypoint libraries are committed intentionally.
+!/android/app/src/main/jniLibs/
+!/android/app/src/main/jniLibs/**/
+!/android/app/src/main/jniLibs/**/librust.so
+*.dylib
+.build/
+.vscode/
+
+.metadata
+
+# FVM Version Cache
+.fvm/
+
+*.db
+*.bak
+/_upstream_ref/
+/_work/
+/_backups/
+/.tmp_appdata/
+/_tmp_gradle_probe_*/
+/tmp_method_inventory.txt
+/null
+/android/null
+/android/build/
+
+# Keep Rust backend source isolated in dedicated private repository.
+/rust/
+/rust_builder/
+/flutter_rust_bridge.yaml
+/scripts/gen_frb.ps1
+/lib/src/rust/
+/lib/basic/backend/

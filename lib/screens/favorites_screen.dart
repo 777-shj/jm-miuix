@@ -1,0 +1,172 @@
+import 'package:flutter/widgets.dart';
+import 'package:jmcomic3/miuix/miuix.dart';
+import 'package:jmcomic3/screens/components/dialogs.dart';
+import 'package:jmcomic3/screens/components/feedback.dart';
+import 'package:jmcomic3/basic/log.dart';
+import 'package:jmcomic3/basic/methods.dart';
+import 'package:jmcomic3/configs/login.dart';
+import 'package:jmcomic3/l10n/app_localizations.dart';
+import 'package:jmcomic3/screens/components/comic_pager.dart';
+
+import 'components/right_click_pop.dart';
+
+class FavoritesScreen extends StatefulWidget {
+  const FavoritesScreen({Key? key}) : super(key: key);
+
+  @override
+  State<StatefulWidget> createState() => _FavoritesScreenState();
+}
+
+class _FavoritesScreenState extends State<FavoritesScreen> {
+  int _folderId = 0;
+  bool _isLoading = true;
+
+  final Map<int, String> _folderMap = {0: ""};
+
+  Future<void> _chooseFolder() async {
+    _folderMap[0] = context.l10n.all;
+    int? f = await chooseMapDialog(
+      context,
+      values: _folderMap.map((key, value) => MapEntry(value, key)),
+      title: context.l10n.chooseFolder,
+    );
+    if (f != null) {
+      setState(() {
+        _folderId = f;
+      });
+    }
+  }
+
+  String _sort = "mr";
+
+  Map<String, String> _sortNameMap(BuildContext context) {
+    return {
+      "mr": context.l10n.sortByFavoriteTime,
+      "mp": context.l10n.sortByUpdateTime,
+    };
+  }
+
+  Future<void> _chooseSort() async {
+    final nameMap = _sortNameMap(context);
+    String? f = await chooseMapDialog(
+      context,
+      values: nameMap.map((key, value) => MapEntry(value, key)),
+      title: context.l10n.chooseSort,
+    );
+    if (f != null) {
+      setState(() {
+        _sort = f;
+      });
+      await methods.saveProperty("favorites_sort", f);
+    }
+  }
+
+  @override
+  void initState() {
+    Future.delayed(Duration.zero, () async {
+      if (!await ensureJwtAccess(
+            context,
+            feature: context.l10n.featureFavoritesFolder,
+          ) &&
+          mounted) {
+        Navigator.of(context).pop();
+      }
+    });
+    for (var value in favData) {
+      try {
+        _folderMap[value.fid] = value.name;
+      } catch (e) {
+        debugPrient(e);
+        defaultToast(context, "$e");
+      }
+    }
+    _loadSort();
+    super.initState();
+  }
+
+  Future<void> _loadSort() async {
+    try {
+      final sort = await methods.loadProperty("favorites_sort");
+      if (!mounted) return;
+      if (sort.isNotEmpty && _sortNameMap(context).containsKey(sort)) {
+        setState(() {
+          _sort = sort;
+          _isLoading = false;
+        });
+      } else {
+        setState(() {
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      // 使用默认值
+      setState(() {
+        _isLoading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return rightClickPop(child: buildScreen(context), context: context);
+  }
+
+  Widget buildScreen(BuildContext context) {
+    _folderMap[0] = context.l10n.all;
+    final sortNameMap = _sortNameMap(context);
+    return MiuixScaffold(
+      topBar: MiuixSmallTopAppBar(
+        title: context.l10n.favorites,
+        actions: [
+          MiuixIconButton(
+            onClick: _chooseSort,
+            tooltip: "${context.l10n.chooseSort}: ${sortNameMap[_sort] ?? ""}",
+            icon: MiuixIcons.sort,
+          ),
+          MiuixIconButton(
+            onClick: _chooseFolder,
+            tooltip:
+                "${context.l10n.chooseFolder}: ${_folderMap[_folderId] ?? context.l10n.all}",
+            icon: MiuixIcons.folder_copy_outlined,
+          ),
+        ],
+      ),
+      body: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1440),
+          child: _isLoading
+              ? const Center(child: MiuixCircularProgress())
+              : ComicPager(
+                  key: Key("FAVOUR:$_folderId:$_sort"),
+                  onPage: (int page) async {
+                    final response = await methods.favorites(
+                      _folderId,
+                      page,
+                      _sort,
+                    );
+                    if (mounted) {
+                      setState(() {
+                        favData = response.folderList;
+                        _folderMap
+                          ..clear()
+                          ..addAll({
+                            0: context.l10n.all,
+                            for (final folder in response.folderList)
+                              folder.fid: folder.name,
+                          });
+                      });
+                    }
+                    // count 会随尾页条数变化，分页器应保留首批条数作为容量。
+                    return InnerComicPage(
+                      total: response.total,
+                      list: response.list,
+                    );
+                  },
+                ),
+        ),
+      ),
+    );
+  }
+}

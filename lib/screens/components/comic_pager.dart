@@ -1,0 +1,873 @@
+import 'package:event/event.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:jmcomic3/miuix/miuix.dart';
+import 'package:jmcomic3/screens/components/feedback.dart';
+import 'package:jmcomic3/basic/log.dart';
+import 'package:jmcomic3/basic/methods.dart';
+import 'package:jmcomic3/configs/pager_controller_mode.dart';
+import 'package:jmcomic3/l10n/app_localizations.dart';
+import 'package:jmcomic3/screens/comic_info_screen.dart';
+import 'package:jmcomic3/screens/components/content_builder.dart';
+import 'package:jmcomic3/screens/components/types.dart';
+
+import '../../configs/is_pro.dart';
+import 'comic_list.dart';
+import 'pager_pagination.dart';
+
+const _noProMax = 10;
+const _pagerPageCacheLimit = 6;
+const _streamAutoSkipLimit = 2;
+final RegExp _digitsOnlyRegExp = RegExp(r'\d+');
+const _badStatePrefix = 'Bad state:';
+
+String _extractErrorMessage(Object error) {
+  var message = error.toString().trim();
+  if (message.startsWith(_badStatePrefix)) {
+    message = message.substring(_badStatePrefix.length).trim();
+  }
+  return message;
+}
+
+bool _isProRequiredMessage(String message) {
+  if (message.isEmpty) {
+    return false;
+  }
+  final lower = message.toLowerCase();
+  return message.contains('发电') ||
+      message.contains('發電') ||
+      lower.contains('发电') ||
+      lower.contains('pro is required') ||
+      lower.contains('activate pro') ||
+      lower.contains('need pro') ||
+      lower.contains('vip');
+}
+
+class ComicPager extends StatefulWidget {
+  final Future<InnerComicPage> Function(int page) onPage;
+  final List<ComicLongPressMenuItem>? longPressMenuItems;
+  final List<Widget>? appendList;
+
+  const ComicPager({
+    required this.onPage,
+    this.longPressMenuItems,
+    this.appendList,
+    Key? key,
+  }) : super(key: key);
+
+  @override
+  State<StatefulWidget> createState() => _ComicPagerState();
+}
+
+class _ComicPagerState extends State<ComicPager> {
+  late PagerControllerMode _mode = currentPagerControllerMode;
+
+  @override
+  void initState() {
+    super.initState();
+    currentPagerControllerModeEvent.subscribe(_onPagerModeChanged);
+  }
+
+  @override
+  void dispose() {
+    currentPagerControllerModeEvent.unsubscribe(_onPagerModeChanged);
+    super.dispose();
+  }
+
+  void _onPagerModeChanged(_) {
+    final latestMode = currentPagerControllerMode;
+    if (!mounted || latestMode == _mode) {
+      return;
+    }
+    setState(() {
+      _mode = latestMode;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    switch (_mode) {
+      case PagerControllerMode.stream:
+        return _StreamPager(
+          onPage: widget.onPage,
+          longPressMenuItems: widget.longPressMenuItems,
+          appendList: widget.appendList,
+        );
+      case PagerControllerMode.pager:
+        return _PagerPager(
+          onPage: widget.onPage,
+          longPressMenuItems: widget.longPressMenuItems,
+          appendList: widget.appendList,
+        );
+    }
+  }
+}
+
+class _StreamPager extends StatefulWidget {
+  final Future<InnerComicPage> Function(int page) onPage;
+  final List<ComicLongPressMenuItem>? longPressMenuItems;
+  final List<Widget>? appendList;
+
+  const _StreamPager({
+    Key? key,
+    required this.onPage,
+    this.longPressMenuItems,
+    this.appendList,
+  }) : super(key: key);
+
+  @override
+  State<StatefulWidget> createState() => _StreamPagerState();
+}
+
+class _StreamPagerState extends State<_StreamPager> {
+  int _maxPage = 1;
+  int _nextPage = 1;
+  int _total = 0;
+  int _pageSize = 0;
+  int _currentPage = 1;
+  bool _reachedEnd = false;
+  int _consecutiveNoNewPages = 0;
+  bool _viewportCheckQueued = false;
+
+  bool get _noPro => !hasProAccess && _nextPage > _noProMax;
+  bool get _needsManualNext => _consecutiveNoNewPages > _streamAutoSkipLimit;
+
+  bool _joining = false;
+  bool _joinSuccess = true;
+  bool _joinBlockedByPro = false;
+  String _joinErrorMessage = '';
+
+  Future<void> _join() async {
+    if (_joining ||
+        _nextPage > _maxPage ||
+        _noPro ||
+        _joinBlockedByPro ||
+        _needsManualNext ||
+        _reachedEnd) {
+      return;
+    }
+    try {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _joining = true;
+        _currentPage = _nextPage;
+      });
+      final response = await widget.onPage(_nextPage);
+      if (!mounted) {
+        return;
+      }
+      if (_nextPage == 1) {
+        if (_redirectAid(response.redirectAid, context)) {
+          setState(() {
+            _reachedEnd = true;
+            _joining = false;
+          });
+          return;
+        }
+      }
+      if (response.pageSize != null && response.pageSize! > 0) {
+        _pageSize = response.pageSize!;
+      } else if (_pageSize == 0) {
+        _pageSize = response.effectivePageSize;
+      }
+      _total = response.total;
+      _maxPage = calcMaxPageFromTotal(_total, _pageSize);
+      final seen = _data.map((comic) => comic.id).toSet();
+      final incoming = response.list
+          .where((comic) => seen.add(comic.id))
+          .toList();
+      // Empty or already-seen pages still count as fetched pages. Allow two
+      // automatic skips, then pause until the user requests the next batch.
+      _consecutiveNoNewPages = incoming.isEmpty
+          ? _consecutiveNoNewPages + 1
+          : 0;
+      _nextPage++;
+      _data.addAll(incoming);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _joinSuccess = true;
+        _joinBlockedByPro = false;
+        _joinErrorMessage = '';
+        _joining = false;
+      });
+      _scheduleViewportCheck();
+    } catch (e, st) {
+      final message = _extractErrorMessage(e);
+      final blockedByPro = _isProRequiredMessage(message);
+      debugPrient(blockedByPro ? message : "$e\n$st");
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _joinSuccess = false;
+        _joinBlockedByPro = blockedByPro;
+        _joinErrorMessage = message;
+        _joining = false;
+      });
+      if (blockedByPro) {
+        defaultToast(
+          context,
+          context.l10n.tr('请先发电后再使用', en: 'Please support first to continue'),
+        );
+      }
+    }
+  }
+
+  final List<ComicSimple> _data = [];
+  late ScrollController _controller;
+  final TextEditingController _textEditController = TextEditingController();
+
+  _jumpPage() {
+    if (_total == 0 || _joining) {
+      return;
+    }
+    if (!hasProAccess) {
+      defaultToast(
+        context,
+        context.l10n.tr("跳页功能需发电后使用", en: "Jumping pages requires support"),
+      );
+      return;
+    }
+    _textEditController.clear();
+    _showPageJumpDialog(
+      context: context,
+      controller: _textEditController,
+      maxPage: _maxPage,
+      maxDigits: 7,
+      onJump: (num) {
+        if (_joining) return;
+        _data.clear();
+        _nextPage = num;
+        _reachedEnd = false;
+        _consecutiveNoNewPages = 0;
+        _join();
+        if (_controller.hasClients) _controller.jumpTo(0);
+      },
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    proEvent.subscribe(_onProChanged);
+    _controller = ScrollController();
+    _controller.addListener(_onScroll);
+    _join();
+  }
+
+  @override
+  void dispose() {
+    proEvent.unsubscribe(_onProChanged);
+    _textEditController.dispose();
+    _controller.removeListener(_onScroll);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_controller.hasClients) {
+      return;
+    }
+    if (_joining ||
+        !_joinSuccess ||
+        _reachedEnd ||
+        _needsManualNext ||
+        _nextPage > _maxPage ||
+        _noPro ||
+        _joinBlockedByPro) {
+      return;
+    }
+    if (_controller.position.extentAfter < 300) {
+      _join();
+    }
+  }
+
+  void _scheduleViewportCheck() {
+    if (_viewportCheckQueued) return;
+    _viewportCheckQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _viewportCheckQueued = false;
+      if (mounted) _onScroll();
+    });
+  }
+
+  Widget _gridStatusCard({VoidCallback? onTap, required Widget child}) {
+    final scheme = MiuixTheme.of(context).colorScheme;
+    return MiuixPressable(
+      borderRadius: 16,
+      onTap: onTap,
+      child: squircleSurface(
+        color: scheme.surfaceContainerLow,
+        cornerRadius: 16,
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: .7)),
+        child: Center(
+          child: Padding(padding: const EdgeInsets.all(10), child: child),
+        ),
+      ),
+    );
+  }
+
+  Widget? _buildLoadingCard() {
+    final scheme = MiuixTheme.of(context).colorScheme;
+    final bodySmall = MiuixTextStyles.footnote1.copyWith(
+      color: scheme.onSurfaceVariant,
+    );
+    if (_joinBlockedByPro) {
+      final message = _joinErrorMessage.isEmpty
+          ? context.l10n.tr('请先发电后再使用', en: 'Please support first to continue')
+          : _joinErrorMessage;
+      return _gridStatusCard(
+        onTap: () {
+          setState(() {
+            _joinBlockedByPro = false;
+            _joinSuccess = true;
+          });
+          _join();
+        },
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              MiuixIcons.power_off_outlined,
+              size: 22,
+              color: scheme.onSurfaceVariant,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: bodySmall,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              context.l10n.tr('点击重试', en: 'Tap to retry'),
+              style: MiuixTextStyles.footnote2.copyWith(
+                color: scheme.primary,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_noPro) {
+      return _gridStatusCard(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              MiuixIcons.power_off_outlined,
+              size: 22,
+              color: scheme.onSurfaceVariant,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              context.l10n.tr(
+                '第 $_noProMax 页之后需发电解锁',
+                en: 'Support is required beyond page $_noProMax',
+              ),
+              textAlign: TextAlign.center,
+              style: bodySmall,
+            ),
+          ],
+        ),
+      );
+    }
+    if (_needsManualNext && _nextPage <= _maxPage) {
+      return _gridStatusCard(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              context.l10n.tr(
+                '连续多页暂无新增漫画',
+                en: 'No new comics on several pages.',
+              ),
+              textAlign: TextAlign.center,
+              style: bodySmall,
+            ),
+            const SizedBox(height: 6),
+            MiuixTextButton(
+              onClick: () {
+                setState(() => _consecutiveNoNewPages = 0);
+                _join();
+              },
+              label: context.l10n.tr('手动下一页', en: 'Next page'),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_joining) {
+      return _gridStatusCard(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 22,
+              height: 22,
+              child: MiuixCircularProgress(
+                size: 22,
+                strokeWidth: 2.2,
+                color: scheme.primary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(context.l10n.loading, style: bodySmall),
+          ],
+        ),
+      );
+    }
+    if (!_joinSuccess) {
+      return _gridStatusCard(
+        onTap: _join,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(MiuixIcons.sync_problem_rounded, size: 22, color: scheme.error),
+            const SizedBox(height: 6),
+            Text(
+              context.l10n.tr('加载失败，点击重试', en: 'Error, tap to retry'),
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: bodySmall.copyWith(
+                color: scheme.onSurface,
+              ),
+            ),
+            if (_joinErrorMessage.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                _joinErrorMessage,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: MiuixTextStyles.footnote2.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _scheduleViewportCheck();
+    final loadingCard = _buildLoadingCard();
+    return Column(
+      children: [
+        _buildPagerBar(),
+        Expanded(
+          child: ComicList(
+            controller: _controller,
+            data: _data,
+            appendList: loadingCard != null
+                ? [loadingCard, ...(widget.appendList ?? [])]
+                : widget.appendList,
+            longPressMenuItems: widget.longPressMenuItems,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPagerBar() {
+    final scheme = MiuixTheme.of(context).colorScheme;
+    final counterStyle = MiuixTextStyles.footnote1.copyWith(
+      fontSize: 12,
+      fontWeight: FontWeight.w300,
+      color: scheme.onSurfaceVariant,
+    );
+    final height = 14 + MediaQuery.textScalerOf(context).scale(12) * 1.35;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(
+            width: .5,
+            style: BorderStyle.solid,
+            color: scheme.outlineVariant.withValues(alpha: 0.6),
+          ),
+        ),
+      ),
+      child: GestureDetector(
+        onTap: _jumpPage,
+        behavior: HitTestBehavior.opaque,
+        child: SizedBox(
+          height: height,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Text(
+                  context.l10n.tr(
+                    "已加载 $_currentPage / $_maxPage 页",
+                    en: "Loaded $_currentPage / $_maxPage pages",
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: counterStyle,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  context.l10n.tr(
+                    "已加载 ${_data.length} / $_total 项",
+                    en: "Loaded ${_data.length} / $_total items",
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                  style: counterStyle,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _onProChanged(EventArgs? args) {
+    if (!mounted || _nextPage <= _noProMax) {
+      return;
+    }
+    setState(() {});
+  }
+}
+
+class _PagerPager extends StatefulWidget {
+  final Future<InnerComicPage> Function(int page) onPage;
+  final List<ComicLongPressMenuItem>? longPressMenuItems;
+  final List<Widget>? appendList;
+
+  const _PagerPager({
+    Key? key,
+    required this.onPage,
+    this.longPressMenuItems,
+    this.appendList,
+  }) : super(key: key);
+
+  @override
+  State<StatefulWidget> createState() => _PagerPagerState();
+}
+
+class _PagerPagerState extends State<_PagerPager> {
+  final TextEditingController _textEditController = TextEditingController(
+    text: '',
+  );
+  late int _currentPage = 1;
+  late int _maxPage = 1;
+  int _pageSize = 0;
+  late final List<ComicSimple> _data = [];
+  final Map<int, List<ComicSimple>> _pageCache = <int, List<ComicSimple>>{};
+  late Future<void> _pageFuture = _load();
+
+  void _cachePageData(int page, List<ComicSimple> list) {
+    if (_pageCache.containsKey(page)) {
+      _pageCache.remove(page);
+    }
+    _pageCache[page] = List<ComicSimple>.unmodifiable(list);
+    while (_pageCache.length > _pagerPageCacheLimit) {
+      _pageCache.remove(_pageCache.keys.first);
+    }
+  }
+
+  Future<void> _load({bool forceRefresh = false}) async {
+    final requestedPage = _currentPage;
+    if (forceRefresh) {
+      _pageCache.remove(requestedPage);
+    }
+    final cached = _pageCache[requestedPage];
+    if (cached != null) {
+      _data
+        ..clear()
+        ..addAll(cached);
+      return;
+    }
+
+    final response = await widget.onPage(requestedPage);
+    if (!mounted || requestedPage != _currentPage) {
+      return;
+    }
+    if (requestedPage == 1) {
+      if (_redirectAid(response.redirectAid, context)) {
+        return;
+      }
+    }
+    if (response.pageSize != null && response.pageSize! > 0) {
+      _pageSize = response.pageSize!;
+    } else if (_pageSize == 0) {
+      _pageSize = response.effectivePageSize;
+    }
+    _maxPage = calcMaxPageFromTotal(response.total, _pageSize);
+    final incoming = response.list;
+    _cachePageData(requestedPage, incoming);
+    _data
+      ..clear()
+      ..addAll(incoming);
+  }
+
+  void _openPage(int page, {bool forceRefresh = false}) {
+    if (!hasProAccess && page > _noProMax) {
+      defaultToast(
+        context,
+        context.l10n.tr(
+          "第 $_noProMax 页之后需发电解锁",
+          en: "Support is required beyond page $_noProMax",
+        ),
+      );
+      return;
+    }
+    if (!forceRefresh && page == _currentPage) {
+      return;
+    }
+    setState(() {
+      _currentPage = page;
+      _pageFuture = _load(forceRefresh: forceRefresh);
+      // A synchronous bridge failure can arrive before the next build attaches
+      // FutureBuilder. Observe it now; FutureBuilder still renders the error.
+      _pageFuture.ignore();
+    });
+  }
+
+  @override
+  void dispose() {
+    _textEditController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ContentBuilder(
+      future: _pageFuture,
+      onRefresh: () async {
+        _pageCache.clear();
+        _openPage(_currentPage, forceRefresh: true);
+      },
+      successBuilder: (BuildContext context, AsyncSnapshot<dynamic> snapshot) {
+        return Column(
+          children: [
+            _buildPagerBar(),
+            Expanded(
+              child: ComicList(
+                appendList: widget.appendList,
+                data: _data,
+                longPressMenuItems: widget.longPressMenuItems,
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildPagerBar() {
+    final scheme = MiuixTheme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(
+            width: .5,
+            style: BorderStyle.solid,
+            color: scheme.outlineVariant.withValues(alpha: .65),
+          ),
+        ),
+      ),
+      child: SizedBox(
+        height: 44,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact =
+                constraints.maxWidth < 480 ||
+                MediaQuery.textScalerOf(context).scale(14) > 20;
+            return Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: MiuixPressable(
+                    borderRadius: 8,
+                    onTap: () {
+                      if (!hasProAccess) {
+                        defaultToast(
+                          context,
+                          context.l10n.tr(
+                            "跳页功能需发电后使用",
+                            en: "Jumping pages requires support",
+                          ),
+                        );
+                        return;
+                      }
+                      _textEditController.clear();
+                      _showPageJumpDialog(
+                        context: context,
+                        controller: _textEditController,
+                        maxPage: _maxPage,
+                        maxDigits: 5,
+                        onJump: _openPage,
+                      );
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 6,
+                      ),
+                      child: Text(
+                        context.l10n.tr(
+                          "第 $_currentPage / $_maxPage 页",
+                          en: "Page $_currentPage / $_maxPage",
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: MiuixTextStyles.footnote1.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (compact)
+                      MiuixIconButton(
+                        tooltip: context.l10n.tr('上一页', en: 'Prev'),
+                        size: 36,
+                        onClick: _currentPage > 1
+                            ? () => _openPage(_currentPage - 1)
+                            : null,
+                        icon: MiuixIcons.chevron_left,
+                      )
+                    else
+                      MiuixTextButton(
+                        onClick: _currentPage > 1
+                            ? () => _openPage(_currentPage - 1)
+                            : null,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(MiuixIcons.chevron_left, size: 18),
+                            const SizedBox(width: 4),
+                            Text(context.l10n.tr('上一页', en: 'Prev')),
+                          ],
+                        ),
+                      ),
+                    if (compact)
+                      MiuixIconButton(
+                        tooltip: context.l10n.tr('下一页', en: 'Next'),
+                        size: 36,
+                        onClick: _currentPage < _maxPage
+                            ? _handleNextPage
+                            : null,
+                        icon: MiuixIcons.chevron_right,
+                      )
+                    else
+                      MiuixTextButton(
+                        onClick: _currentPage < _maxPage
+                            ? _handleNextPage
+                            : null,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(context.l10n.tr('下一页', en: 'Next')),
+                            const SizedBox(width: 4),
+                            const Icon(MiuixIcons.chevron_right, size: 18),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  void _handleNextPage() {
+    if (!hasProAccess && _currentPage + 1 > _noProMax) {
+      defaultToast(
+        context,
+        context.l10n.tr(
+          "第 $_noProMax 页之后需发电解锁",
+          en: "Support is required beyond page $_noProMax",
+        ),
+      );
+      return;
+    }
+    _openPage(_currentPage + 1);
+  }
+}
+
+void _showPageJumpDialog({
+  required BuildContext context,
+  required TextEditingController controller,
+  required int maxPage,
+  required int maxDigits,
+  required ValueChanged<int> onJump,
+}) {
+  final l10n = context.l10n;
+  showMiuixDialog<void>(
+    context: context,
+    title: l10n.tr('跳转页码', en: 'Jump to page'),
+    content: MiuixTextField(
+      controller: controller,
+      autofocus: true,
+      label: l10n.tr("请输入页数：", en: "Enter page number:"),
+      hintText: '1 - $maxPage',
+      keyboardType: TextInputType.number,
+      inputFormatters: <TextInputFormatter>[
+        FilteringTextInputFormatter.allow(_digitsOnlyRegExp),
+      ],
+    ),
+    actionsBuilder: (dialogContext) => <Widget>[
+      MiuixTextButton(
+        label: l10n.tr('取消', en: 'Cancel'),
+        onClick: () => Navigator.pop(dialogContext),
+      ),
+      MiuixButton(
+        primary: true,
+        label: l10n.confirm,
+        onClick: () {
+          Navigator.pop(dialogContext);
+          final text = controller.text;
+          if (text.isEmpty || text.length > maxDigits) {
+            return;
+          }
+          final num = int.parse(text);
+          if (num == 0 || num > maxPage) {
+            return;
+          }
+          onJump(num);
+        },
+      ),
+    ],
+  );
+}
+
+bool _redirectAid(int? redirectAid, BuildContext context) {
+  if (redirectAid != null) {
+    Navigator.of(context).pushReplacement(
+      MiuixPageRoute(
+        builder: (BuildContext context) {
+          return ComicInfoScreen(redirectAid, null);
+        },
+      ),
+    );
+    return true;
+  }
+  return false;
+}

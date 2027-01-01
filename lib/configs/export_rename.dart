@@ -1,0 +1,56 @@
+import 'package:flutter/widgets.dart';
+import 'package:jmcomic3/miuix/miuix.dart';
+import 'package:jmcomic3/l10n/app_localizations.dart';
+
+import 'package:jmcomic3/screens/components/dialogs.dart';
+import '../basic/methods.dart';
+import 'bool_property.dart';
+import 'is_pro.dart';
+
+const _propertyName = 'exportRename';
+late bool _exportRename;
+
+Future<void> initExportRename() async {
+  _exportRename = parseBoolPropertyValue(
+    await methods.loadProperty(_propertyName),
+    fallback: false,
+  );
+}
+
+bool currentExportRename() {
+  return _exportRename;
+}
+
+Future<void> _chooseExportRename(BuildContext context) async {
+  final l10n = context.l10n;
+  String? result = await chooseListDialog<String>(
+    context,
+    title: l10n.tr('导出时重命名', en: 'Rename on export'),
+    values: [l10n.yes, l10n.no],
+  );
+  if (result != null) {
+    var target = result == l10n.yes;
+    await methods.saveProperty(_propertyName, '$target');
+    _exportRename = target;
+  }
+}
+
+Widget exportRenameSetting() {
+  return StatefulBuilder(
+    builder: (BuildContext context, void Function(void Function()) setState) {
+      return MiuixBasicComponent(
+        title: context.l10n.tr('导出时重命名', en: 'Rename on export'),
+        titleColor: !hasProAccess ? MiuixPalette.grey : null,
+        summary: context.l10n.boolLabel(_exportRename),
+        summaryColor: !hasProAccess ? MiuixPalette.grey : null,
+        onClick: () async {
+          if (!hasProAccess) {
+            return;
+          }
+          await _chooseExportRename(context);
+          setState(() {});
+        },
+      );
+    },
+  );
+}

@@ -1,0 +1,110 @@
+import 'dart:async';
+
+import 'package:flutter/widgets.dart';
+import 'package:jmcomic3/basic/platform.dart';
+import 'package:jmcomic3/configs/Authentication.dart';
+import 'package:jmcomic3/configs/android_display_mode.dart';
+import 'package:jmcomic3/configs/android_version.dart';
+import 'package:jmcomic3/configs/app_font_size.dart';
+import 'package:jmcomic3/configs/app_locale.dart';
+import 'package:jmcomic3/configs/app_orientation.dart';
+import 'package:jmcomic3/configs/display_jmcode.dart';
+import 'package:jmcomic3/configs/download_thread_count.dart';
+import 'package:jmcomic3/configs/no_animation.dart';
+import 'package:jmcomic3/configs/pager_column_number.dart';
+import 'package:jmcomic3/configs/pager_cover_rate.dart';
+import 'package:jmcomic3/configs/passed.dart';
+import 'package:jmcomic3/configs/http_protocol.dart';
+import 'package:jmcomic3/configs/proxy.dart';
+import 'package:jmcomic3/configs/recommend_links.dart';
+import 'package:jmcomic3/configs/search_title_words.dart';
+import 'package:jmcomic3/configs/theme.dart';
+import 'package:jmcomic3/configs/two_page_direction.dart';
+import 'package:jmcomic3/configs/using_right_click_pop.dart';
+import 'package:jmcomic3/configs/volume_key_control.dart';
+import 'package:jmcomic3/configs/web_dav_password.dart';
+import 'package:jmcomic3/configs/web_dav_sync_switch.dart';
+import 'package:jmcomic3/configs/web_dav_url.dart';
+import 'package:jmcomic3/configs/web_dav_username.dart';
+
+import 'show_favorite_badge.dart';
+import 'auto_clean.dart';
+import 'categories_sort.dart';
+import 'download_and_export_to.dart';
+import 'export_name_mode.dart';
+import 'export_path.dart';
+import 'export_rename.dart';
+import 'disable_recommend_content.dart';
+import 'ignore_upgrade_pop.dart';
+import 'ignore_view_log.dart';
+import 'is_pro.dart';
+import 'network_api_host.dart';
+import 'network_cdn_host.dart';
+import 'reader_controller_type.dart';
+import 'reader_direction.dart';
+import 'reader_preload.dart';
+import 'reader_slider_position.dart';
+import 'quiet_reading_mode.dart';
+import 'reader_type.dart';
+import 'versions.dart';
+import 'login.dart';
+import 'pager_controller_mode.dart';
+import 'pager_view_mode.dart';
+
+Future initConfigs(BuildContext context) async {
+  await initPassed();
+  await initAndroidVersion();
+  await initAndroidDisplayMode();
+  await initVersion();
+  await initApiHost();
+  await initCdnHost();
+  // These independent local preferences have no ordering or platform effects.
+  await Future.wait([
+    initPagerControllerMode(),
+    initPagerViewMode(),
+    initReaderType(),
+    initTwoPageDirection(),
+    initReaderDirection(),
+    initReaderPreload(),
+    initReaderControllerType(),
+    initReaderSliderPosition(),
+    initQuietReadingMode(),
+    initPagerColumnCount(),
+    initPagerCoverRate(),
+    initShowFavoriteBadge(),
+    initAutoClean(),
+  ]);
+  // Run periodic cache cleanup in background to avoid slowing startup.
+  unawaited(runAutoCleanIfNeeded());
+  await initTheme();
+  await initAppLocale();
+  await reloadIsPro();
+  await Future.wait([
+    initDisableRecommendContent(),
+    initRecommendLinks(),
+    initExportPath(),
+    initDownloadThreadCount(),
+    initProxy(),
+    initHttpProtocol(),
+    initUsingRightClickPop(),
+    initWebDavSyncSwitch(),
+    initWebDavUrl(),
+    initWebDavUserName(),
+    initWebDavPassword(),
+    initVolumeKeyControl(),
+    initNoAnimation(),
+    initDownloadAndExportTo(),
+    initExportRename(),
+    initExportNameMode(),
+  ]);
+  await initLogin(context);
+  await initDisplayJmcode();
+  await initSearchTitleWords();
+  await initCategoriesSort();
+  await initAuthentication();
+  await initFontSizeAdjust();
+  await initAppOrientation();
+  await initIgnoreVewLog();
+  await initIgnoreUpgradePop();
+  if (normalPlatform) autoCheckNewVersion();
+}

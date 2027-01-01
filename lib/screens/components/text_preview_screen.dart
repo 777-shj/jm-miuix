@@ -1,0 +1,52 @@
+import 'package:flutter/widgets.dart';
+import 'package:jmcomic3/miuix/miuix.dart';
+import 'package:jmcomic3/screens/components/feedback.dart';
+import 'package:jmcomic3/configs/app_font_size.dart';
+import 'package:jmcomic3/l10n/app_localizations.dart';
+
+class TextPreviewScreen extends StatefulWidget {
+  final String text;
+
+  const TextPreviewScreen({
+    required this.text,
+    Key? key,
+  }) : super(key: key);
+
+  @override
+  State<TextPreviewScreen> createState() => _TextPreviewScreenState();
+}
+
+class _TextPreviewScreenState extends State<TextPreviewScreen> {
+  @override
+  Widget build(BuildContext context) {
+    final contentFontSize = (MiuixTextStyles.body2.fontSize ?? 14) +
+        currentFontSizeAdjust(FontSizeAdjustType.fontSizeAdjustCommentContent);
+
+    return MiuixScaffold(
+      topBar: MiuixSmallTopAppBar(
+        title: context.l10n.tr('评论全文', en: 'Full comment'),
+        actions: [
+          MiuixIconButton(
+            icon: MiuixIcons.copy,
+            onClick: () {
+              copyToClipBoard(context, widget.text);
+            },
+          ),
+        ],
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(16.0),
+        child: SelectableRegion(
+          selectionControls: emptyTextSelectionControls,
+          child: Text(
+            widget.text,
+            style: TextStyle(
+              fontSize: contentFontSize,
+              height: 1.5,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

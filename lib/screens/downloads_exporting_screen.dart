@@ -1,0 +1,236 @@
+import 'dart:io';
+
+import 'package:flutter/widgets.dart';
+import 'package:jmcomic3/miuix/miuix.dart';
+import 'package:jmcomic3/basic/methods.dart';
+import 'package:jmcomic3/l10n/app_localizations.dart';
+
+import 'package:jmcomic3/screens/components/dialogs.dart';
+import 'package:jmcomic3/screens/components/feedback.dart';
+
+import '../configs/export_name_mode.dart';
+import '../configs/export_path.dart';
+import '../configs/export_rename.dart';
+import '../configs/is_pro.dart';
+import 'downloads_export_shared.dart';
+
+class DownloadsExportingScreen extends StatefulWidget {
+  final List<int> idList;
+
+  const DownloadsExportingScreen({super.key, required this.idList});
+
+  @override
+  State<StatefulWidget> createState() => _DownloadsExportingScreenState();
+}
+
+class _DownloadsExportingScreenState extends State<DownloadsExportingScreen> {
+  bool exporting = false;
+  bool exported = false;
+  bool exportFail = false;
+  Object? e;
+  String exportMessage = '';
+  var deleteExport = false;
+
+  Widget _buildButtonInner(VoidCallback? onPressed, String text) {
+    return MiuixButton(
+      onClick: onPressed,
+      expanded: true,
+      minHeight: 48,
+      insideMargin: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Text(text, textAlign: TextAlign.center),
+    );
+  }
+
+  Future<void> _runSingleExport({
+    required String confirmContent,
+    required bool allowRename,
+    required Future<void> Function(
+      int id,
+      String path,
+      String? rename,
+      bool delete,
+    )
+    exporter,
+  }) async {
+    if (exporting) return;
+    final l10n = context.l10n;
+    final ids = List<int>.of(widget.idList);
+    final delete = deleteExport;
+    final nameMode = currentExportNameMode;
+    setState(() => exporting = true);
+    try {
+      if (!await ensureProAccess()) {
+        if (mounted) {
+          defaultToast(
+            context,
+            l10n.tr('请先发电后再使用', en: 'Please support first to use this feature'),
+          );
+        }
+        return;
+      }
+      if (!mounted) return;
+      if (Platform.isMacOS) {
+        await chooseEx(context);
+        if (!mounted) return;
+      }
+      if (!await confirmDialog(
+            context,
+            l10n.tr('导出确认', en: 'Export confirmation'),
+            confirmContent + showExportPath(context),
+          ) ||
+          !mounted) {
+        return;
+      }
+      final path = await attachExportPath(context);
+      if (!mounted) return;
+      for (var value in ids) {
+        final ab = await methods.downloadById(value);
+        final albumName = ab?.album.name ?? '';
+        if (!mounted) {
+          return;
+        }
+        setState(() {
+          exportMessage = '${l10n.tr('正在导出', en: 'Exporting')}: $albumName';
+        });
+        String? rename;
+        if (allowRename && currentExportRename()) {
+          rename = await displayTextInputDialog(
+            context,
+            title: l10n.tr('导出重命名', en: 'Export rename'),
+            src: nameMode.defaultRenameInput(value, albumName),
+          );
+          if (!mounted) return;
+        }
+        await exporter(value, path, rename, delete);
+      }
+      exported = true;
+    } catch (err) {
+      e = err;
+      exportFail = true;
+    } finally {
+      if (mounted) {
+        setState(() {
+          exporting = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _exportJmis() {
+    return _runSingleExport(
+      confirmContent: context.l10n.tr(
+        '将所选漫画分别导出为 JMI',
+        en: 'Export selected comics as JMI',
+      ),
+      allowRename: true,
+      exporter: (id, path, rename, delete) =>
+          methods.export_jm_jmi_single(id, path, rename, delete),
+    );
+  }
+
+  Future<void> _exportPdf() {
+    return _runSingleExport(
+      confirmContent: context.l10n.tr(
+        '将所选漫画分别导出为 PDF',
+        en: 'Export selected comics as PDF',
+      ),
+      allowRename: false,
+      exporter: (id, path, _, delete) =>
+          methods.export_jm_pdf(id, path, delete),
+    );
+  }
+
+  Future<void> _exportCbzsZips() {
+    return _runSingleExport(
+      confirmContent: context.l10n.tr(
+        '将所选漫画分别导出为 CBZ (ZIP)',
+        en: 'Export selected comics as CBZ (ZIP)',
+      ),
+      allowRename: true,
+      exporter: (id, path, rename, delete) =>
+          methods.export_cbzs_zip_single(id, path, rename, delete),
+    );
+  }
+
+  Future<void> _exportZips() {
+    return _runSingleExport(
+      confirmContent: context.l10n.tr(
+        '将所选漫画分别导出为 JM.ZIP',
+        en: 'Export selected comics as JM.ZIP',
+      ),
+      allowRename: true,
+      exporter: (id, path, rename, delete) =>
+          methods.export_jm_zip_single(id, path, rename, delete),
+    );
+  }
+
+  Future<void> _exportJpegZips() {
+    return _runSingleExport(
+      confirmContent: context.l10n.tr(
+        '将所选漫画分别导出为 JPEGS.ZIP',
+        en: 'Export selected comics as JPEGS.ZIP',
+      ),
+      allowRename: true,
+      exporter: (id, path, rename, delete) =>
+          methods.export_jm_jpegs_zip_single(id, path, rename, delete),
+    );
+  }
+
+  Future<void> _exportEpubs() {
+    return _runSingleExport(
+      confirmContent: context.l10n.tr(
+        '将所选漫画分别导出为 EPUB',
+        en: 'Export selected comics as EPUB',
+      ),
+      allowRename: true,
+      exporter: (id, path, rename, delete) =>
+          methods.export_jm_epub_single(id, path, rename, delete),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final proSuffix = !hasProAccess
+        ? '\n${l10n.tr('（发电后使用）', en: '(Support required)')}'
+        : '';
+    return ExportActionScaffold(
+      title: l10n.tr('批量导出', en: 'Batch export'),
+      exporting: exporting,
+      exported: exported,
+      exportFail: exportFail,
+      error: e,
+      exportMessage: exportMessage,
+      deleteLabel: l10n.tr('导出后删除下载的漫画', en: 'Delete downloads after export'),
+      deleteValue: deleteExport,
+      onDeleteChanged: (value) => setState(() => deleteExport = value),
+      actions: [
+        _buildButtonInner(
+          _exportJmis,
+          l10n.tr('分别导出 JMI', en: 'Export JMI separately') + proSuffix,
+        ),
+        _buildButtonInner(
+          _exportZips,
+          l10n.tr('分别导出 JM.ZIP', en: 'Export JM.ZIP separately') + proSuffix,
+        ),
+        _buildButtonInner(
+          _exportJpegZips,
+          l10n.tr('分别导出 JPEGS.ZIP', en: 'Export JPEGS.ZIP separately') +
+              proSuffix,
+        ),
+        _buildButtonInner(
+          _exportCbzsZips,
+          l10n.tr('分别导出 CBZ', en: 'Export CBZ separately') + proSuffix,
+        ),
+        _buildButtonInner(
+          _exportPdf,
+          l10n.tr('分别导出 PDF', en: 'Export PDF separately') + proSuffix,
+        ),
+        _buildButtonInner(
+          _exportEpubs,
+          l10n.tr('分别导出 EPUB', en: 'Export EPUB separately') + proSuffix,
+        ),
+      ],
+    );
+  }
+}
